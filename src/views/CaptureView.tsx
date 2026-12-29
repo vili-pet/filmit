@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ProgressRing } from "../components/ProgressRing";
 import { usePermissions } from "../hooks/usePermissions";
 import {
@@ -16,13 +16,21 @@ import type { Route } from "../lib/route";
 type Phase = "idle" | "live" | "recording" | "preview" | "error";
 
 export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void }) {
-  const { saveClip, currentPlace, settings } = useApp();
+  const {
+    saveClip,
+    currentPlace,
+    settings,
+    pendingArrivalCapture,
+    clearPendingArrivalCapture,
+    refreshCaptureLocation,
+  } = useApp();
   const { streak, progress } = useProgress();
   const { support } = usePermissions();
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const autoStartedRef = useRef(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -41,7 +49,7 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const attachStream = async () => {
+  const attachStream = useCallback(async () => {
     setError(null);
     try {
       const stream = await requestCameraStream();
@@ -55,7 +63,28 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
       setError(permissionErrorMessage(cause));
       setPhase("error");
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (pendingArrivalCapture?.autoStartCamera && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      clearPendingArrivalCapture();
+      if (cameraOk) {
+        void attachStream();
+      }
+      return;
+    }
+    if (!pendingArrivalCapture && !settings.demoLocationMode) {
+      void refreshCaptureLocation();
+    }
+  }, [
+    attachStream,
+    cameraOk,
+    clearPendingArrivalCapture,
+    pendingArrivalCapture,
+    refreshCaptureLocation,
+    settings.demoLocationMode,
+  ]);
 
   const startRecording = async () => {
     if (!streamRef.current) return;
@@ -117,7 +146,7 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
       setError(null);
       onNavigate({ view: "home" });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Import failed.");
+      setError(cause instanceof Error ? cause.message : "Videon tuonti epäonnistui.");
       setPhase("error");
     }
   };
@@ -127,11 +156,11 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
   return (
     <section className="view capture-view">
       <header className="view-header">
-        <p className="kicker">Today's Film</p>
-        <h1>Capture Your Film</h1>
+        <p className="kicker">Päivän filmi</p>
+        <h1>Kuvaa filmi</h1>
         <div className="stat-row">
-          <span className="chip">{streak.current} day streak</span>
-          <span className="chip">Level {progress.level}</span>
+          <span className="chip">{streak.current} pv putki</span>
+          <span className="chip">Taso {progress.level}</span>
           {currentPlace ? <span className="chip">{currentPlace.name}</span> : null}
         </div>
       </header>
@@ -144,7 +173,7 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
         {phase === "idle" || phase === "error" ? (
           <div className="viewfinder-idle">
             <p className="viewfinder-mark">7s</p>
-            <p>One small moment from your day. No ads, no account.</p>
+            <p>Yksi pieni hetki päivästäsi. Ei mainoksia, ei tiliä.</p>
           </div>
         ) : null}
         {phase === "recording" ? (
@@ -154,14 +183,14 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
               max={CLIP_DURATION_MS}
               label={`${remaining}`}
             />
-            <p aria-live="assertive">Recording · {remaining}s left</p>
+            <p aria-live="assertive">Kuvataan · {remaining}s jäljellä</p>
           </div>
         ) : null}
       </div>
 
       {!cameraOk ? (
         <p className="callout" role="status">
-          Camera or MediaRecorder is not supported here. Import a video file instead.
+          Kamera tai MediaRecorder ei ole tuettu tässä ympäristössä. Voit silti tuoda videotiedoston.
         </p>
       ) : null}
       {error ? (
@@ -174,16 +203,16 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
         {phase === "idle" || phase === "error" ? (
           <>
             <button type="button" className="btn btn-primary" onClick={() => void attachStream()} disabled={!cameraOk}>
-              Open camera
+              Avaa kamera
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => fileRef.current?.click()}>
-              Import video
+              Tuo video
             </button>
           </>
         ) : null}
         {phase === "live" ? (
           <button type="button" className="shutter" onClick={() => void startRecording()}>
-            Record
+            Kuvaa
           </button>
         ) : null}
         {phase === "recording" ? (
@@ -197,16 +226,16 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
               setPhase("idle");
             }}
           >
-            Cancel
+            Peruuta
           </button>
         ) : null}
         {phase === "preview" ? (
           <>
             <button type="button" className="btn btn-primary" onClick={() => void save()}>
-              Save
+              Tallenna
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => void resetToLive()}>
-              Retake
+              Kuvaa uudelleen
             </button>
           </>
         ) : null}
@@ -222,12 +251,12 @@ export function CaptureView({ onNavigate }: { onNavigate: (route: Route) => void
 
       <aside className="note">
         <p>
-          Keep the app open while recording. Permissions: camera and optionally microphone. All
-          clips stay in the app's private storage — they never appear in the phone gallery.
+          Pidä sovellus auki kuvauksen ajan. Luvat: kamera ja mikrofoni. Kaikki filmit säilyvät
+          sovelluksen yksityisessä tallennustilassa — ne eivät päädy puhelimen galleriaan.
         </p>
-        {settings.demoDataEnabled ? <p>Demo data is on — your own recordings are marked separately.</p> : null}
+        {settings.demoDataEnabled ? <p>Demodata on päällä — omat filmisi on merkitty erikseen.</p> : null}
         {!inspectCameraSupport().mediaRecorder ? (
-          <p>MediaRecorder is missing; only import is available.</p>
+          <p>MediaRecorder puuttuu; vain videon tuonti on käytettävissä.</p>
         ) : null}
       </aside>
     </section>

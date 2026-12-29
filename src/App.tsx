@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { AppHeader } from "./components/AppHeader";
 import { BottomNav } from "./components/BottomNav";
 import { Overlays } from "./components/Overlays";
@@ -21,9 +22,15 @@ export default function App() {
 }
 
 function Shell() {
-  const { ready, settings } = useApp();
+  const { ready, settings, pendingArrivalCapture } = useApp();
   const { route, navigate } = useHashRoute();
   useTheme(settings.theme);
+
+  useEffect(() => {
+    if (ready && pendingArrivalCapture) {
+      navigate({ view: "capture" });
+    }
+  }, [navigate, pendingArrivalCapture, ready]);
 
   return (
     <div className="app-frame">

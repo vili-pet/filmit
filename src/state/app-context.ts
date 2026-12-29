@@ -13,6 +13,13 @@ import type {
 
 export type Toast = { id: string; message: string };
 
+export type PendingArrivalCapture = {
+  placeId?: string;
+  placeName?: string;
+  coord?: Coord;
+  autoStartCamera: boolean;
+};
+
 export type SaveClipInput = {
   blob: Blob;
   mimeType: string;
@@ -29,6 +36,7 @@ export type AppContextValue = {
   achievements: UnlockedAchievement[];
   montages: Montage[];
   currentPlace: Place | null;
+  pendingArrivalCapture: PendingArrivalCapture | null;
   prompt: GeofenceTransition | null;
   justUnlocked: UnlockedAchievement[];
   toasts: Toast[];
@@ -40,8 +48,15 @@ export type AppContextValue = {
   removePlace: (id: string) => Promise<void>;
   resetDemoPlaces: () => Promise<void>;
   setMockedLocation: (coord: Coord | null) => Promise<void>;
+  clearPendingArrivalCapture: () => void;
+  refreshCaptureLocation: () => Promise<void>;
   dismissPrompt: () => void;
-  createMontage: (preset: RangePreset) => Promise<Montage>;
+  createMontage: (
+    preset: RangePreset,
+    onProgress?: (ratio: number) => void,
+  ) => Promise<Montage>;
+  cancelMontage: () => Promise<void>;
+  removeMontage: (id: string) => Promise<void>;
   dismissUnlock: () => void;
   dismissToast: (id: string) => void;
 };

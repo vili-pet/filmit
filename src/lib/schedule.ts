@@ -1,6 +1,8 @@
+import { MIN_GEOFENCE_RADIUS_M } from "./types";
+
 /**
- * Tracking schedule helpers. Pure functions so the 60 s tick, the watcher
- * callback and the settings UI all make identical decisions.
+ * Tracking schedule helpers. Pure functions shared by the web fallback,
+ * native geofence mirror, and unit tests.
  */
 
 /** Minutes-of-day for "HH:MM", clamped into 00:00–23:59. Invalid input → 00:00. */
@@ -30,15 +32,23 @@ export function isWithinActiveHours(now: Date, start: string, end: string): bool
 }
 
 /**
- * Interval gate for incoming fixes: the first fix always passes, later ones
- * only once the configured interval has fully elapsed.
+ * True while a place is still inside its per-place cooldown window.
  */
-export function shouldProcessPosition(
-  now: number,
-  lastProcessedAt: number | null,
-  intervalMin: number,
+export function isCooldownActive(
+  nowMs: number,
+  lastNotifiedMs: number | null,
+  cooldownHours: number,
 ): boolean {
-  if (lastProcessedAt === null) return true;
-  if (intervalMin <= 0) return true;
-  return now - lastProcessedAt >= intervalMin * 60_000;
+  if (lastNotifiedMs === null || lastNotifiedMs <= 0 || cooldownHours <= 0) return false;
+  return nowMs - lastNotifiedMs < cooldownHours * 3_600_000;
+}
+
+/**
+ * Clamps a geofence radius to at least the Android-recommended 100 m minimum.
+ */
+export function clampGeofenceRadius(radiusM: number): number {
+  if (!Number.isFinite(radiusM) || radiusM < MIN_GEOFENCE_RADIUS_M) {
+    return MIN_GEOFENCE_RADIUS_M;
+  }
+  return Math.round(radiusM);
 }

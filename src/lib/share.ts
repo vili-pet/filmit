@@ -18,7 +18,7 @@ export function videoFileName(dateKey: string, id: string, mimeType: string): st
   return `filmit-${dateKey}-${id}.${videoExtension(mimeType)}`;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
+export function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Videon lukeminen epäonnistui."));
@@ -49,6 +49,18 @@ function downloadBlob(blob: Blob, filename: string): void {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/**
+ * Shares an already-persisted native video file directly via FileProvider
+ * without copying or Base64 encoding it.
+ */
+export async function shareVideoFile(uri: string, title = "Filmit — kooste"): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  await Share.share({
+    title,
+    files: [uri],
+  }).catch(() => undefined);
 }
 
 /**

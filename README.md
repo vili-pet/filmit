@@ -105,18 +105,19 @@ npm test
 
 Pieni client-only Vite + React + TypeScript -sovellus, paketoituna Capacitor 8 -kuoreen.
 
+- `android/app/src/main/java/pet/vili/snappit/geofence/` natiivi `FilmitGeofence`-lisäosa (`GeofencingClient`, dwell, aktiivi-ikkuna, cooldown, boot-rekisteröinti)
+- `android/app/src/main/java/pet/vili/snappit/montage/` natiivi `FilmitMontage`-lisäosa (`Media3 Transformer` 720×1280 H.264 + AAC MP4)
 - `src/lib/` puhdas domain: päivämäärät, streak, geofence, montage
-- `src/lib/schedule.ts` aktiivituntien ja intervallin portit (puhtaat funktiot, testattu)
-- `src/lib/tracking.ts` TrackingController: natiivi watcher + web-fallback, ikkunapäätökset joka fixissä (Androidin jäädyttämät JS-timerit eivät voi jättää GPS:iä päälle)
-- `src/lib/notify.ts` saapumisilmoitukset ja kanavan hallinta
-- `src/lib/share.ts` levylle peräkkäin kirjoittava jako (ei base64-RAM-piikkejä, siivous seuraavassa jaossa)
+- `src/lib/schedule.ts` aktiivituntien, cooldownin ja geofence-säteen apufunktiot (puhtaat funktiot, testattu)
+- `src/lib/geofence-native.ts` & `src/lib/tracking.ts` natiivi geofence-synkka, kertaluonteinen sijaintifixi kuvatessa ja web-fallback
+- `src/lib/montage-native.ts` natiivi MP4-koodaussilta, välimuistin staging/siivous, peruutus ja poisto
+- `src/lib/share.ts` suora tiedostojako (`shareVideoFile`) ja peräkkäinen jako-export
 - `src/lib/db.ts` IndexedDB
-- `src/state/AppState.tsx` paikallinen tila ja seurannan kytkentä
+- `src/state/AppState.tsx` paikallinen tila, saapumisilmoituksen reititys ja seurannan kytkentä
 - `src/views/` kuvaus, kartta, muistot, koosteet, asetukset
 
 ## Rajoitukset
 
-- **Android vain** — taustaseuranta nojaa natiiviin foreground serviceen; iOS-portti vaatisi omat ilmoitukset ja sijaintitaustatilat
-- Koosteiden yhteenliitos on **best-effort**: canvas + `MediaRecorder`. Jos koodaus epäonnistuu, näkymä näyttää peräkkäisen esikatselun eikä väitä onnistunutta encodea
+- **Android vain (Google Play Services)** — taustaseuranta ja rautakiihdytetty MP4-koodaus nojaavat Androidin natiiveihin API:eihin (`GeofencingClient` ja `Media3 Transformer`)
+- Web-fallback käyttää canvas + `MediaRecorder` -koodausta tai peräkkäistä esikatselua
 - Android 10+ vaatii "Salli aina" -sijaintiluvan käsin järjestelmäasetuksista — sovellus ei voi pyytää sitä dialogilla
-- Raskaan koostekoodauksen laajennuskohta: `src/lib/media.ts` → `composeMontage`

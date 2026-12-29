@@ -1,14 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Capacitor } from "@capacitor/core";
-import { App } from "@capacitor/app";
 import { evaluateAchievements, newlyUnlocked } from "../lib/achievements";
 import { createDemoClips } from "../lib/demo-data";
-import { ensureNotificationSetup, notifyArrival } from "../lib/notify";
-import { shouldProcessPosition } from "../lib/schedule";
-import { createTrackingController, trackingDecision } from "../lib/tracking";
+import {
+  consumePendingArrival,
+  onArrivalTap,
+  type ArrivalTapPayload,
+} from "../lib/geofence-native";
+import {
+  cancelNativeMontage,
+  deleteNativeMontageFile,
+  encodeNativeMontage,
+  MontageCancelledError,
+} from "../lib/montage-native";
+import {
+  createTrackingController,
+  getSingleLocationFix,
+  syncNativeTracking,
+  trackingDecision,
+} from "../lib/tracking";
 import {
   deleteClip as dbDeleteClip,
   deleteDemoClips,
+  deleteMontage as dbDeleteMontage,
   deletePlace as dbDeletePlace,
   listClips,
   listMontages,
@@ -33,8 +47,23 @@ import { createId } from "../lib/id";
 import { composeMontage } from "../lib/media";
 import { montagePlan } from "../lib/montage";
 import { streakFromClips } from "../lib/streaks";
-import { DEFAULT_SETTINGS, type Clip, type Coord, type Montage, type Place, type RangePreset, type Settings, type UnlockedAchievement } from "../lib/types";
-import { AppContext, type AppContextValue, type SaveClipInput, type Toast } from "./app-context";
+import {
+  DEFAULT_SETTINGS,
+  type Clip,
+  type Coord,
+  type Montage,
+  type Place,
+  type RangePreset,
+  type Settings,
+  type UnlockedAchievement,
+} from "../lib/types";
+import {
+  AppContext,
+  type AppContextValue,
+  type PendingArrivalCapture,
+  type SaveClipInput,
+  type Toast,
+} from "./app-context";
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
@@ -44,19 +73,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [achievements, setAchievements] = useState<UnlockedAchievement[]>([]);
   const [montages, setMontages] = useState<Montage[]>([]);
   const [currentPlace, setCurrentPlace] = useState<Place | null>(null);
+  const [pendingArrivalCapture, setPendingArrivalCapture] =
+    useState<PendingArrivalCapture | null>(null);
   const [prompt, setPrompt] = useState<GeofenceTransition | null>(null);
   const [justUnlocked, setJustUnlocked] = useState<UnlockedAchievement[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const previousPlaceId = useRef<string | null>(null);
   const placesRef = useRef<Place[]>([]);
   const settingsRef = useRef(settings);
+  const montagesRef = useRef<Montage[]>([]);
   const lastFixRef = useRef<{ coord: Coord; at: number } | null>(null);
-  const lastProcessedAtRef = useRef<number | null>(null);
   const lastErrorToastRef = useRef(0);
   const controllerRef = useRef<ReturnType<typeof createTrackingController> | null>(null);
-  // document.hidden stays false for a backgrounded Capacitor WebView, so the
-  // reliable background signal comes from the native appStateChange event.
-  const appBackgroundRef = useRef(document.hidden);
 
   useEffect(() => {
     placesRef.current = places;
@@ -64,6 +92,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+  useEffect(() => {
+    montagesRef.current = montages;
+  }, [montages]);
 
   const pushToast = useCallback((message: string) => {
     const id = createId("toast");
@@ -73,21 +104,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, 4200);
   }, []);
 
-  const syncAchievements = useCallback(
-    async (nextClips: Clip[]) => {
-      const streak = streakFromClips(nextClips, new Date());
-      const nextIds = evaluateAchievements(nextClips, streak);
-      setAchievements((previous) => {
-        const fresh = newlyUnlocked(previous, nextIds);
-        if (fresh.length === 0) return previous;
-        const merged = [...previous, ...fresh];
-        void saveAchievements(merged);
-        setJustUnlocked(fresh);
-        return merged;
-      });
-    },
-    [],
-  );
+  const syncAchievements = useCallback(async (nextClips: Clip[]) => {
+    const streak = streakFromClips(nextClips, new Date());
+    const nextIds = evaluateAchievements(nextClips, streak);
+    setAchievements((previous) => {
+      const fresh = newlyUnlocked(previous, nextIds);
+      if (fresh.length === 0) return previous;
+      const merged = [...previous, ...fresh];
+      void saveAchievements(merged);
+      setJustUnlocked(fresh);
+      return merged;
+    });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -106,6 +134,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         nextPlaces = DEMO_PLACES;
         await replacePlaces(DEMO_PLACES);
       }
+      placesRef.current = nextPlaces;
+      settingsRef.current = storedSettings;
+      montagesRef.current = storedMontages;
       setClips(storedClips);
       setPlaces(nextPlaces);
       setSettings(storedSettings);
@@ -124,45 +155,84 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const previous =
       placesRef.current.find((place) => place.id === previousPlaceId.current) ?? null;
     const transition = detectTransition(previous, next);
-    // Arrivals are always processed; only stationary re-fixes obey the
-    // tracking interval — the plugin's distance filter already limits them.
-    if (
-      !transition &&
-      !shouldProcessPosition(
-        Date.now(),
-        lastProcessedAtRef.current,
-        settingsRef.current.trackingIntervalMin,
-      )
-    ) {
-      lastFixRef.current = { coord, at: Date.now() };
-      return;
-    }
-    lastProcessedAtRef.current = Date.now();
     previousPlaceId.current = next?.id ?? null;
     setCurrentPlace(next);
     lastFixRef.current = { coord, at: Date.now() };
     if (transition) {
       setPrompt(transition);
-      // Backgrounded arrivals surface as system notifications; the in-app
-      // sheet covers the foreground case.
-      if ((appBackgroundRef.current || document.hidden) && transition.type !== "exit") {
-        const place = transition.type === "transfer" ? transition.to : transition.place;
-        void notifyArrival(place);
-      }
     }
   }, []);
 
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return undefined;
-    const handle = App.addListener("appStateChange", (state) => {
-      appBackgroundRef.current = !state.isActive;
+  const handleArrivalTap = useCallback((payload: ArrivalTapPayload) => {
+    const matched = payload.placeId
+      ? placesRef.current.find((place) => place.id === payload.placeId) ?? null
+      : null;
+    if (matched) {
+      previousPlaceId.current = matched.id;
+      setCurrentPlace(matched);
+    }
+    const coord =
+      typeof payload.lat === "number" &&
+      typeof payload.lng === "number" &&
+      Number.isFinite(payload.lat) &&
+      Number.isFinite(payload.lng)
+        ? { lat: payload.lat, lng: payload.lng }
+        : matched
+          ? { lat: matched.lat, lng: matched.lng }
+          : undefined;
+    if (coord) {
+      lastFixRef.current = { coord, at: Date.now() };
+    }
+    setPendingArrivalCapture({
+      placeId: matched?.id ?? payload.placeId ?? undefined,
+      placeName: matched?.name ?? payload.placeName ?? undefined,
+      coord,
+      autoStartCamera: true,
     });
-    return () => {
-      void handle.then((listener) => listener.remove());
-    };
   }, []);
 
+  // Native Android: consume cold-start arrival tap and listen for warm taps.
   useEffect(() => {
+    if (!ready || !Capacitor.isNativePlatform()) return undefined;
+    let cleanup: (() => void) | null = null;
+    let cancelled = false;
+    void (async () => {
+      const pending = await consumePendingArrival();
+      if (!cancelled && pending) {
+        handleArrivalTap(pending);
+      }
+      const removeListener = await onArrivalTap((event) => {
+        handleArrivalTap(event);
+      });
+      if (cancelled) {
+        removeListener?.();
+      } else {
+        cleanup = removeListener;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [handleArrivalTap, ready]);
+
+  // Native Android: sync OS-level GeofencingClient whenever settings or places change.
+  useEffect(() => {
+    if (!ready || !Capacitor.isNativePlatform()) return;
+    if (settings.demoLocationMode && settings.geofenceEnabled && settings.mockedLocation) {
+      applyCoord(settings.mockedLocation);
+    }
+    void syncNativeTracking(settings, places).catch(() => {
+      const now = Date.now();
+      if (now - lastErrorToastRef.current < 60_000) return;
+      lastErrorToastRef.current = now;
+      pushToast("Paikkaseurannan synkronointi epäonnistui.");
+    });
+  }, [applyCoord, places, pushToast, ready, settings]);
+
+  // Web-only fallback watcher for browser development and testing.
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) return undefined;
     const controller = createTrackingController({
       onCoord: (coord) => {
         applyCoord(coord);
@@ -187,21 +257,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [applyCoord, pushToast]);
 
   useEffect(() => {
+    if (Capacitor.isNativePlatform()) return undefined;
     if (settings.demoLocationMode) {
       void controllerRef.current?.stop();
       if (settings.geofenceEnabled && settings.mockedLocation) {
         applyCoord(settings.mockedLocation);
       }
-      return;
+      return undefined;
     }
     if (!settings.geofenceEnabled) {
       void controllerRef.current?.stop();
       setCurrentPlace(null);
       previousPlaceId.current = null;
       lastFixRef.current = null;
-      return;
+      return undefined;
     }
-    void ensureNotificationSetup();
     const drive = () => {
       const controller = controllerRef.current;
       if (!controller) return;
@@ -212,8 +282,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     };
     drive();
-    // The tick only flips the window edges while the process is alive;
-    // fixes re-check the schedule themselves once timers are frozen.
     const tick = window.setInterval(drive, 60_000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") drive();
@@ -224,6 +292,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [applyCoord, settings]);
+
+  const refreshCaptureLocation = useCallback(async () => {
+    if (settingsRef.current.demoLocationMode) return;
+    const coord = await getSingleLocationFix();
+    if (!coord) return;
+    const next = matchPlace(coord, placesRef.current, previousPlaceId.current);
+    previousPlaceId.current = next?.id ?? null;
+    setCurrentPlace(next);
+    lastFixRef.current = { coord, at: Date.now() };
+  }, []);
+
+  const clearPendingArrivalCapture = useCallback(() => {
+    setPendingArrivalCapture(null);
+  }, []);
 
   const saveClip = useCallback(
     async (input: SaveClipInput) => {
@@ -315,26 +397,84 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const createMontage = useCallback(
-    async (preset: RangePreset) => {
+    async (preset: RangePreset, onProgress?: (ratio: number) => void) => {
       const plan = montagePlan(clips, preset, new Date());
-      const result = await composeMontage(plan.clips);
-      const montage: Montage = {
-        id: createId("montage"),
-        createdAt: Date.now(),
-        title: plan.title,
-        startDateKey: plan.range.startDateKey,
-        endDateKey: plan.range.endDateKey,
-        clipIds: plan.clips.map((clip) => clip.id),
-        status: result.status,
-        reason: result.status === "preview-only" ? result.reason : undefined,
-        blob: result.status === "encoded" ? result.blob : undefined,
-        mimeType: result.status === "encoded" ? result.mimeType : undefined,
-      };
+      const montageId = createId("montage");
+      let montage: Montage;
+
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const encoded = await encodeNativeMontage(plan.clips, montageId, onProgress);
+          montage = {
+            id: montageId,
+            createdAt: Date.now(),
+            title: plan.title,
+            startDateKey: plan.range.startDateKey,
+            endDateKey: plan.range.endDateKey,
+            clipIds: plan.clips.map((clip) => clip.id),
+            status: "encoded",
+            filePath: encoded.filePath,
+            fileUri: encoded.uri,
+            mimeType: encoded.mimeType,
+          };
+        } catch (error) {
+          if (error instanceof MontageCancelledError) {
+            throw error;
+          }
+          const reason =
+            error instanceof Error
+              ? error.message
+              : "Natiivi koodaus epäonnistui. Käytetään peräkkäistä esikatselua.";
+          montage = {
+            id: montageId,
+            createdAt: Date.now(),
+            title: plan.title,
+            startDateKey: plan.range.startDateKey,
+            endDateKey: plan.range.endDateKey,
+            clipIds: plan.clips.map((clip) => clip.id),
+            status: "preview-only",
+            reason,
+          };
+        }
+      } else {
+        const result = await composeMontage(plan.clips, onProgress);
+        montage = {
+          id: montageId,
+          createdAt: Date.now(),
+          title: plan.title,
+          startDateKey: plan.range.startDateKey,
+          endDateKey: plan.range.endDateKey,
+          clipIds: plan.clips.map((clip) => clip.id),
+          status: result.status,
+          reason: result.status === "preview-only" ? result.reason : undefined,
+          blob: result.status === "encoded" ? result.blob : undefined,
+          mimeType: result.status === "encoded" ? result.mimeType : undefined,
+        };
+      }
+
       await putMontage(montage);
       setMontages((current) => [montage, ...current]);
       return montage;
     },
     [clips],
+  );
+
+  const cancelMontage = useCallback(async () => {
+    await cancelNativeMontage();
+    pushToast("Koosteen luonti peruutettiin.");
+  }, [pushToast]);
+
+  const removeMontage = useCallback(
+    async (id: string) => {
+      const target = montagesRef.current.find((item) => item.id === id);
+      if (target?.filePath) {
+        await deleteNativeMontageFile(target.filePath);
+      }
+      await dbDeleteMontage(id);
+      setMontages((current) => current.filter((item) => item.id !== id));
+      pushToast("Kooste poistettu.");
+    },
+    [pushToast],
   );
 
   const value = useMemo<AppContextValue>(
@@ -346,6 +486,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       achievements,
       montages,
       currentPlace,
+      pendingArrivalCapture,
       prompt,
       justUnlocked,
       toasts,
@@ -357,22 +498,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       removePlace,
       resetDemoPlaces,
       setMockedLocation,
+      clearPendingArrivalCapture,
+      refreshCaptureLocation,
       dismissPrompt: () => setPrompt(null),
       createMontage,
+      cancelMontage,
+      removeMontage,
       dismissUnlock: () => setJustUnlocked((current) => current.slice(1)),
       dismissToast: (id) => setToasts((current) => current.filter((toast) => toast.id !== id)),
     }),
     [
       achievements,
+      cancelMontage,
+      clearPendingArrivalCapture,
       clips,
       createMontage,
       currentPlace,
       justUnlocked,
       montages,
+      pendingArrivalCapture,
       places,
       prompt,
       ready,
+      refreshCaptureLocation,
       removeClip,
+      removeMontage,
       removePlace,
       resetDemoPlaces,
       saveClip,
