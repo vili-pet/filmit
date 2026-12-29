@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isWithinActiveHours, parseClock, shouldProcessPosition } from "./schedule";
+import {
+  clampGeofenceRadius,
+  isCooldownActive,
+  isWithinActiveHours,
+  parseClock,
+} from "./schedule";
 
 function at(hour: number, minute: number): Date {
   const date = new Date();
@@ -43,19 +48,28 @@ describe("isWithinActiveHours", () => {
   });
 });
 
-describe("shouldProcessPosition", () => {
-  it("always processes the first fix", () => {
-    expect(shouldProcessPosition(1_000, null, 30)).toBe(true);
+describe("isCooldownActive", () => {
+  const hour = 3_600_000;
+
+  it("is inactive when never notified or cooldown disabled", () => {
+    expect(isCooldownActive(10 * hour, null, 4)).toBe(false);
+    expect(isCooldownActive(10 * hour, 0, 4)).toBe(false);
+    expect(isCooldownActive(10 * hour, 9 * hour, 0)).toBe(false);
   });
 
-  it("waits until the interval has fully elapsed", () => {
-    const minute = 60_000;
-    expect(shouldProcessPosition(10 * minute, 0, 15)).toBe(false);
-    expect(shouldProcessPosition(15 * minute, 0, 15)).toBe(true);
-    expect(shouldProcessPosition(90 * minute + 1, 0, 90)).toBe(true);
+  it("blocks notifications until the full cooldown elapses", () => {
+    expect(isCooldownActive(10 * hour, 7 * hour, 4)).toBe(true);
+    expect(isCooldownActive(11 * hour, 7 * hour, 4)).toBe(false);
+    expect(isCooldownActive(12 * hour, 7 * hour, 4)).toBe(false);
   });
+});
 
-  it("never blocks on a zero or negative interval", () => {
-    expect(shouldProcessPosition(500, 1_000, 0)).toBe(true);
+describe("clampGeofenceRadius", () => {
+  it("enforces a 100 m minimum radius for Android geofencing", () => {
+    expect(clampGeofenceRadius(30)).toBe(100);
+    expect(clampGeofenceRadius(99.9)).toBe(100);
+    expect(clampGeofenceRadius(Number.NaN)).toBe(100);
+    expect(clampGeofenceRadius(150)).toBe(150);
+    expect(clampGeofenceRadius(125.6)).toBe(126);
   });
 });

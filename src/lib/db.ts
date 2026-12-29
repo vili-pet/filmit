@@ -110,6 +110,10 @@ export async function putMontage(montage: Montage): Promise<void> {
   await withStore("montages", "readwrite", (store) => reqToPromise(store.put(montage)));
 }
 
+export async function deleteMontage(id: string): Promise<void> {
+  await withStore("montages", "readwrite", (store) => reqToPromise(store.delete(id)));
+}
+
 export async function loadSettings(): Promise<Settings> {
   const stored = await withStore("kv", "readonly", (store) =>
     reqToPromise(store.get("settings" satisfies KvKey)),

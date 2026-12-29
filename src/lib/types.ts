@@ -42,9 +42,11 @@ export type Settings = {
   geofenceEnabled: boolean;
   /** Manual pause — "day/night" switch. Overrides geofenceEnabled while set. */
   trackingPaused: boolean;
-  /** Minutes between processed position fixes. */
-  trackingIntervalMin: number;
-  /** Active window "HH:MM" — GPS is fully off outside it. */
+  /** Dwell duration in minutes before an arrival reminder fires. */
+  dwellMinutes: number;
+  /** Per-place notification cooldown in hours. */
+  cooldownHours: number;
+  /** Active window "HH:MM" — geofence alerts are muted outside it. */
   activeStart: string;
   activeEnd: string;
   demoLocationMode: boolean;
@@ -75,6 +77,11 @@ export type Montage = {
   clipIds: string[];
   status: MontageStatus;
   reason?: string;
+  /** Private native path relative to app Files dir (e.g. "montages/<id>.mp4"). */
+  filePath?: string;
+  /** Native file:// URI for fast playback and zero-copy sharing. */
+  fileUri?: string;
+  /** Used on web fallback or legacy IndexedDB-backed montages. */
   blob?: Blob;
   mimeType?: string;
 };
@@ -93,7 +100,8 @@ export const DEFAULT_SETTINGS: Settings = {
   demoDataEnabled: false,
   geofenceEnabled: false,
   trackingPaused: false,
-  trackingIntervalMin: 30,
+  dwellMinutes: 3,
+  cooldownHours: 4,
   activeStart: "08:00",
   activeEnd: "22:00",
   demoLocationMode: false,
@@ -102,6 +110,8 @@ export const DEFAULT_SETTINGS: Settings = {
   mockedLocation: null,
 };
 
-export const TRACKING_INTERVAL_OPTIONS = [15, 30, 60, 90] as const;
+export const DWELL_MINUTE_OPTIONS = [2, 3, 5] as const;
+export const COOLDOWN_HOUR_OPTIONS = [1, 4, 8, 24] as const;
+export const MIN_GEOFENCE_RADIUS_M = 100;
 
 export const CLIP_DURATION_MS = 7_000;

@@ -1,16 +1,18 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import { SequencePlayer } from "../components/SequencePlayer";
 import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/Icon";
 import { VideoThumb } from "../components/VideoThumb";
 import { useObjectUrl } from "../hooks/useObjectUrl";
 import { montagePlan, selectClipsInRange, summarizeMontage, weekNumber } from "../lib/montage";
-import { shareVideos, videoExtension } from "../lib/share";
+import { MontageCancelledError, resolveNativeMontageUri } from "../lib/montage-native";
+import { shareVideoFile, shareVideos, videoExtension } from "../lib/share";
 import {
   addDays,
   endOfMonth,
   endOfYear,
-  formatMonthHeadingEN,
+  formatMonthTitle,
   startOfMonth,
   startOfWeek,
   startOfYear,
@@ -34,7 +36,7 @@ function periodsFor(preset: RangePreset, now: Date): Period[] {
       return {
         range,
         current: index === 0,
-        label: index === 0 ? "This Week" : `Week ${weekNumber(anchor)}, ${anchor.getFullYear()}`,
+        label: index === 0 ? "Tämä viikko" : `Viikko ${weekNumber(anchor)}, ${anchor.getFullYear()}`,
       };
     });
   }
@@ -50,8 +52,8 @@ function periodsFor(preset: RangePreset, now: Date): Period[] {
         current: index === 0,
         label:
           index === 0
-            ? "This Month"
-            : formatMonthHeadingEN(anchor.getFullYear(), anchor.getMonth()),
+            ? "Tämä kuukausi"
+            : formatMonthTitle(anchor.getFullYear(), anchor.getMonth()),
       };
     });
   }
@@ -64,21 +66,22 @@ function periodsFor(preset: RangePreset, now: Date): Period[] {
     return {
       range,
       current: index === 0,
-      label: index === 0 ? "This Year" : `${anchor.getFullYear()}`,
+      label: index === 0 ? "Tämä vuosi" : `${anchor.getFullYear()}`,
     };
   });
 }
 
 const TABS: { id: RangePreset; label: string }[] = [
-  { id: "week", label: "Weekly" },
-  { id: "month", label: "Monthly" },
-  { id: "year", label: "Yearly" },
+  { id: "week", label: "Viikoittain" },
+  { id: "month", label: "Kuukausittain" },
+  { id: "year", label: "Vuosittain" },
 ];
 
 export function MontagesView() {
-  const { clips, montages, createMontage } = useApp();
+  const { clips, montages, createMontage, cancelMontage, removeMontage } = useApp();
   const [preset, setPreset] = useState<RangePreset>("week");
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const now = new Date();
@@ -89,29 +92,36 @@ export function MontagesView() {
   const run = async () => {
     setError(null);
     setBusy(true);
-    setProgress(0.15);
+    setCancelling(false);
+    setProgress(0);
     try {
-      const tick = window.setInterval(() => {
-        setProgress((value) => Math.min(0.9, value + 0.08));
-      }, 240);
-      await createMontage(preset);
-      window.clearInterval(tick);
+      await createMontage(preset, setProgress);
       setProgress(1);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Creating the montage failed.");
+      if (cause instanceof MontageCancelledError) {
+        setError(null);
+      } else {
+        setError(cause instanceof Error ? cause.message : "Koosteen luonti epäonnistui.");
+      }
     } finally {
       setBusy(false);
+      setCancelling(false);
     }
+  };
+
+  const cancel = async () => {
+    setCancelling(true);
+    await cancelMontage();
   };
 
   return (
     <section className="view story-view">
       <header className="view-header">
-        <h1>Your Story</h1>
-        <p className="lede">Create beautiful video montages from your captured Films</p>
+        <h1>Tarinasi</h1>
+        <p className="lede">Kokoa tallentamistasi filmeistä valmis MP4-kooste äänineen</p>
       </header>
 
-      <div className="underline-tabs" role="tablist" aria-label="Montage period">
+      <div className="underline-tabs" role="tablist" aria-label="Koosteen jakso">
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -151,7 +161,9 @@ export function MontagesView() {
                   onClick={() => void run()}
                   disabled={busy}
                 >
-                  {busy ? "Creating…" : `Create ${preset === "week" ? "weekly" : preset === "month" ? "monthly" : "yearly"} montage`}
+                  {busy
+                    ? "Luodaan…"
+                    : `Luo ${preset === "week" ? "viikko" : preset === "month" ? "kuukausi" : "vuosi"}kooste`}
                 </button>
                 <p className="period-label">{period.label}</p>
               </article>
@@ -167,7 +179,7 @@ export function MontagesView() {
                   </strong>
                 </span>
                 <p className="period-hint">
-                  {MIN_CLIPS - periodClips.length} more needed ({MIN_CLIPS} minimum required)
+                  Vielä {MIN_CLIPS - periodClips.length} filmiä tarvitaan (vähintään {MIN_CLIPS})
                 </p>
                 <p className="period-label">{period.label}</p>
               </article>
@@ -191,9 +203,9 @@ export function MontagesView() {
               <span className="period-ring is-muted">
                 <Icon name="video-off" />
               </span>
-              <p className="period-title">Not enough Films</p>
+              <p className="period-title">Liian vähän filmejä</p>
               <p className="period-hint">
-                Only {periodClips.length} of {MIN_CLIPS} required
+                Vain {periodClips.length} / {MIN_CLIPS} vaaditusta
               </p>
               <p className="period-label">{period.label}</p>
             </article>
@@ -204,7 +216,17 @@ export function MontagesView() {
       {busy ? (
         <div className="progress-line" role="status" aria-live="polite">
           <span style={{ width: `${Math.round(progress * 100)}%` }} />
-          <p>Encoding… {Math.round(progress * 100)}%</p>
+          <div className="row wrap">
+            <p>Koodataan… {Math.round(progress * 100)}%</p>
+            <button
+              type="button"
+              className="text-btn"
+              disabled={cancelling}
+              onClick={() => void cancel()}
+            >
+              {cancelling ? "Peruutetaan…" : "Peruuta"}
+            </button>
+          </div>
         </div>
       ) : null}
       {error ? (
@@ -213,11 +235,11 @@ export function MontagesView() {
         </p>
       ) : null}
 
-      <h2 className="section-title">Saved montages</h2>
+      <h2 className="section-title">Tallennetut koosteet</h2>
       {montages.length === 0 ? (
         <EmptyState
-          title="No saved montages"
-          body={`Collect at least ${MIN_CLIPS} Films in a period and create your first montage.`}
+          title="Ei tallennettuja koosteita"
+          body={`Kerää vähintään ${MIN_CLIPS} filmiä jaksolle ja luo ensimmäinen koosteesi.`}
         />
       ) : (
         <ul className="montage-list">
@@ -225,9 +247,18 @@ export function MontagesView() {
             <li key={montage.id} className="montage-card">
               <div className="montage-card-head">
                 <h3>{montage.title}</h3>
-                <span className={montage.status === "encoded" ? "status-pill is-ok" : "status-pill"}>
-                  {montage.status === "encoded" ? "Encoded file" : "Preview only"}
-                </span>
+                <div className="row">
+                  <span className={montage.status === "encoded" ? "status-pill is-ok" : "status-pill"}>
+                    {montage.status === "encoded" ? "MP4-kooste" : "Vain esikatselu"}
+                  </span>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => void removeMontage(montage.id)}
+                  >
+                    Poista
+                  </button>
+                </div>
               </div>
               <p className="muted">{summarizeMontage(montage)}</p>
               <MontageResult montageId={montage.id} />
@@ -238,8 +269,8 @@ export function MontagesView() {
 
       <p className="current-range muted">
         {preset === "week"
-          ? `Current week: ${currentPlan.range.startDateKey} – ${currentPlan.range.endDateKey}`
-          : `Current period: ${currentPlan.range.startDateKey} – ${currentPlan.range.endDateKey}`}
+          ? `Nykyinen viikko: ${currentPlan.range.startDateKey} – ${currentPlan.range.endDateKey}`
+          : `Nykyinen jakso: ${currentPlan.range.startDateKey} – ${currentPlan.range.endDateKey}`}
       </p>
     </section>
   );
@@ -248,14 +279,56 @@ export function MontagesView() {
 function MontageResult({ montageId }: { montageId: string }) {
   const { montages, clips } = useApp();
   const [sharing, setSharing] = useState(false);
+  const [nativeUri, setNativeUri] = useState<string | null>(null);
   const montage = montages.find((item) => item.id === montageId);
-  const url = useObjectUrl(montage?.blob);
+  const blobUrl = useObjectUrl(montage?.blob);
   const selected = clips
     .filter((clip) => montage?.clipIds.includes(clip.id))
     .sort((a, b) => a.createdAt - b.createdAt);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!montage?.filePath) {
+      setNativeUri(null);
+      return undefined;
+    }
+    if (montage.fileUri) {
+      setNativeUri(montage.fileUri);
+      return undefined;
+    }
+    void resolveNativeMontageUri(montage.filePath).then((uri) => {
+      if (!cancelled) setNativeUri(uri);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [montage?.filePath, montage?.fileUri]);
+
   if (!montage) return null;
-  if (montage.status === "encoded" && url && montage.blob && montage.mimeType) {
+
+  if (montage.status === "encoded" && montage.filePath && nativeUri) {
+    const playableSrc = Capacitor.convertFileSrc(nativeUri);
+    const share = async () => {
+      setSharing(true);
+      try {
+        await shareVideoFile(nativeUri, `Filmit — ${montage.title}`);
+      } catch (cause) {
+        alert(cause instanceof Error ? cause.message : "Jakaminen epäonnistui.");
+      } finally {
+        setSharing(false);
+      }
+    };
+    return (
+      <div className="montage-result">
+        <video src={playableSrc} controls playsInline className="montage-video" />
+        <button type="button" className="text-btn" disabled={sharing} onClick={() => void share()}>
+          {sharing ? "Valmistellaan…" : "Tallenna / jaa filmi"}
+        </button>
+      </div>
+    );
+  }
+
+  if (montage.status === "encoded" && blobUrl && montage.blob && montage.mimeType) {
     const share = async () => {
       setSharing(true);
       try {
@@ -274,12 +347,13 @@ function MontageResult({ montageId }: { montageId: string }) {
     };
     return (
       <div className="montage-result">
-        <video src={url} controls playsInline className="montage-video" />
+        <video src={blobUrl} controls playsInline className="montage-video" />
         <button type="button" className="text-btn" disabled={sharing} onClick={() => void share()}>
-          {sharing ? "Preparing…" : "Save / share film"}
+          {sharing ? "Valmistellaan…" : "Tallenna / jaa filmi"}
         </button>
       </div>
     );
   }
-  return <SequencePlayer clips={selected} title="Sequential preview" />;
+
+  return <SequencePlayer clips={selected} title="Peräkkäinen esikatselu" />;
 }

@@ -37,6 +37,8 @@ jobs:
         env:
           VITE_BUILD_NUMBER: ${{ github.run_number }}
         run: npm run android:sync
+      - name: Run Android unit tests
+        run: node scripts/gradlew.mjs testDebugUnitTest
       - name: Configure signing
         id: signing
         env:
